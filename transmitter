@@ -1,0 +1,100 @@
+#include <SPI.h>
+#include <LoRa.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+// -------------------- LoRa --------------------
+#define SS 5
+#define RST 14
+#define DIO0 2
+
+
+// -------------------- Temp --------------------
+#define ONE_WIRE_BUS 4
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+
+// -------------------- Analog pins --------------------
+#define PH_PIN 34
+#define TDS_PIN 35
+
+float phOffset = -1.5;
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  Serial.println("System Starting...");
+
+  sensors.begin();
+
+  LoRa.setPins(SS, RST, DIO0);   
+
+  if (!LoRa.begin(433E6)) {
+    Serial.println("❌ LoRa init failed");
+    while (1);
+  }
+
+  Serial.println("✅ LoRa Ready");
+}
+
+void loop() {
+
+  // -------------------- Temperature --------------------
+  sensors.requestTemperatures();
+  float temp = sensors.getTempCByIndex(0);
+  bool tempValid = !(temp == -127 || temp < -5 || temp > 80);
+
+  // -------------------- TDS --------------------
+  int tdsSum = 0;
+  for (int i = 0; i < 10; i++) {
+    tdsSum += analogRead(TDS_PIN);
+    delay(5);
+  }
+  int tdsRaw = tdsSum / 10;
+
+  float voltageTDS = tdsRaw * (3.3 / 4095.0);
+  float tds = (133.42 * voltageTDS * voltageTDS * voltageTDS
+              - 255.86 * voltageTDS * voltageTDS
+              + 857.39 * voltageTDS) * 0.5;
+
+  if (tempValid) {
+    float compensation = 1.0 + 0.02 * (temp - 25.0);
+    tds = tds / compensation;
+  }
+
+  if (tds < 0) tds = 0;
+
+  // -------------------- pH --------------------
+  int phSum = 0;
+  for (int i = 0; i < 10; i++) {
+    phSum += analogRead(PH_PIN);
+    delay(5);
+  }
+  int phRaw = phSum / 10;
+
+  float voltagePH = phRaw * (3.3 / 4095.0);
+  float pH = 7 + ((2.5 - voltagePH) / 0.18) + phOffset;
+
+  bool phValid = !(pH <= 0 || pH > 14);
+
+  // -------------------- SERIAL --------------------
+  Serial.print(pH, 2);
+  Serial.print(",");
+  Serial.print(tds, 2);
+  Serial.print(",");
+  Serial.println(temp, 2);
+
+  // -------------------- LoRa SEND (CSV FORMAT) --------------------
+  LoRa.beginPacket();
+  LoRa.print(pH, 2);
+  LoRa.print(",");
+  LoRa.print(tds, 2);
+  LoRa.print(",");
+  LoRa.print(temp, 2);
+  LoRa.endPacket();
+
+  Serial.println("📡 Sent\n");
+
+  delay(3000);
+}
